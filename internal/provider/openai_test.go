@@ -3,6 +3,7 @@ package provider
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -59,6 +60,27 @@ func TestOpenAIStreamNoAuthHeaderWithoutKey(t *testing.T) {
 	}
 }
 
+func TestOpenAIStreamCustomAuthHeader(t *testing.T) {
+	var gotCustom, gotAuth string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotCustom = r.Header.Get("api-key")
+		gotAuth = r.Header.Get("Authorization")
+		fmt.Fprint(w, "data: [DONE]\n\n")
+	}))
+	defer srv.Close()
+
+	p := newOpenAI(&config.Config{Provider: "openai", APIKey: "gk-test", APIKeyHeader: "api-key", Model: "m", BaseURL: srv.URL})
+	if err := p.Stream(context.Background(), "sys", "query", &bytes.Buffer{}); err != nil {
+		t.Fatal(err)
+	}
+	if gotCustom != "gk-test" {
+		t.Errorf("api-key header = %q, want gk-test", gotCustom)
+	}
+	if gotAuth != "" {
+		t.Errorf("Authorization header = %q, want none", gotAuth)
+	}
+}
+
 func TestOpenAIStreamHTTPError(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, `{"error":"bad key"}`, http.StatusUnauthorized)
@@ -69,6 +91,77 @@ func TestOpenAIStreamHTTPError(t *testing.T) {
 	err := p.Stream(context.Background(), "sys", "query", &bytes.Buffer{})
 	if err == nil || !strings.Contains(err.Error(), "401") {
 		t.Errorf("err = %v, want 401", err)
+	}
+}
+
+func TestOpenAIStreamResponsesAPI(t *testing.T) {
+	var gotPath, gotAuth string
+	var gotBody map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		gotAuth = r.Header.Get("Authorization")
+		json.NewDecoder(r.Body).Decode(&gotBody)
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "event: response.created\ndata: {\"type\":\"response.created\"}\n\n")
+		fmt.Fprint(w, "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"hel\"}\n\n")
+		fmt.Fprint(w, "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"lo\"}\n\n")
+		fmt.Fprint(w, "event: response.completed\ndata: {\"type\":\"response.completed\"}\n\n")
+	}))
+	defer srv.Close()
+
+	p := newOpenAI(&config.Config{Provider: "openai", APIKey: "sk-test", Model: "test-model", BaseURL: srv.URL + "/responses"})
+	var buf bytes.Buffer
+	if err := p.Stream(context.Background(), "sys", "query", &buf); err != nil {
+		t.Fatal(err)
+	}
+	if buf.String() != "hello" {
+		t.Errorf("streamed %q, want hello", buf.String())
+	}
+	if gotPath != "/responses" {
+		t.Errorf("path = %q, want /responses", gotPath)
+	}
+	if gotAuth != "Bearer sk-test" {
+		t.Errorf("auth header = %q", gotAuth)
+	}
+	if gotBody["store"] != false {
+		t.Errorf("request body store = %v, want false", gotBody["store"])
+	}
+	if gotBody["instructions"] != "sys" || gotBody["input"] != "query" || gotBody["model"] != "test-model" {
+		t.Errorf("request body = %v", gotBody)
+	}
+}
+
+func TestOpenAIStreamResponsesAPIFailureEvent(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, "event: error\ndata: {\"type\":\"error\",\"message\":\"model overloaded\"}\n\n")
+	}))
+	defer srv.Close()
+
+	p := newOpenAI(&config.Config{Provider: "openai", Model: "m", BaseURL: srv.URL + "/responses"})
+	err := p.Stream(context.Background(), "sys", "query", &bytes.Buffer{})
+	if err == nil || !strings.Contains(err.Error(), "model overloaded") {
+		t.Errorf("err = %v, want model overloaded", err)
+	}
+}
+
+func TestOpenAIListModelsResponsesBase(t *testing.T) {
+	var gotPath string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		fmt.Fprint(w, `{"data":[{"id":"b"},{"id":"a"}]}`)
+	}))
+	defer srv.Close()
+
+	p := newOpenAI(&config.Config{Provider: "openai", Model: "m", BaseURL: srv.URL + "/responses"})
+	models, err := p.ListModels(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotPath != "/models" {
+		t.Errorf("path = %q, want /models", gotPath)
+	}
+	if len(models) != 2 || models[0] != "a" {
+		t.Errorf("models = %v", models)
 	}
 }
 
