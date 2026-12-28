@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.6.0](https://github.com/nol166/clai/compare/v0.5.0...v0.6.0) (2026-12-27)
+
+
+### Features
+
+* OpenAI Responses API and gateway auth header support ([22f1f2d](https://github.com/nol166/clai/commit/22f1f2dfb6f0602da2703d7337bd42a70258033a))
+
 ## [0.5.0](https://github.com/nol166/clai/compare/v0.4.0...v0.5.0) (2026-08-17)
 
 
